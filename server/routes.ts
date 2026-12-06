@@ -1,6 +1,7 @@
-import { Router, Request, Response } from 'express';
-import { db } from './db.js';
-import { runAgentExecution, planGMDirective } from './gemini.js';
+import express, { Router } from 'express';
+import type { Request, Response } from 'express';
+import { db } from './db.ts';
+import { runAgentExecution, planGMDirective } from './gemini.ts';
 
 export const apiRouter = Router();
 

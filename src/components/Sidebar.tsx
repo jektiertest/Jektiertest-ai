@@ -13,6 +13,8 @@ import {
   Coins,
   Lock,
   Sparkles,
+  Briefcase,
+  MapPin,
 } from 'lucide-react';
 
 export type TabKey =
@@ -20,6 +22,8 @@ export type TabKey =
   | 'tenants'
   | 'communication'
   | 'agents'
+  | 'workspace'
+  | 'maps'
   | 'telegram'
   | 'integrations'
   | 'audit'
@@ -44,6 +48,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { key: 'tenants', label: t.navTenants, icon: Building2 },
     { key: 'communication', label: t.navCommunication, icon: Share2 },
     { key: 'agents', label: t.navWorkforce, icon: Users },
+    { key: 'workspace', label: t.navWorkspace, icon: Briefcase },
+    { key: 'maps', label: t.navMaps, icon: MapPin },
     { key: 'telegram', label: t.navTelegram, icon: Send, ownerOnly: true, badge: pendingApprovalsCount },
     { key: 'integrations', label: t.navIntegrations, icon: Blocks },
     { key: 'audit', label: t.navAudit, icon: ShieldAlert },

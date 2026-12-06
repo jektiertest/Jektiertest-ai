@@ -1,0 +1,67 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile in JEKTIER AI linked to Firebase Auth UID",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "format": "email", "description": "User email address" },
+        "displayName": { "type": "string", "maxLength": 100, "description": "User full name" },
+        "role": { "type": "string", "enum": ["owner_superadmin", "company_admin", "manager", "employee"], "description": "Role in platform" },
+        "tenantId": { "type": "string", "description": "Tenant ID associated with user" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Creation timestamp" }
+      },
+      "required": ["uid", "email", "role", "tenantId"]
+    },
+    "WorkspaceTask": {
+      "title": "WorkspaceTask",
+      "description": "Task synced with Google Tasks and JEKTIER workforce",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "title": { "type": "string", "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "assignedToAgentId": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "blocked"] },
+        "priority": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "dueDate": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["tenantId", "title", "status"]
+    },
+    "FleetAsset": {
+      "title": "FleetAsset",
+      "description": "Vehicle or field asset tracked on Google Maps",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "tenantId": { "type": "string" },
+        "name": { "type": "string", "maxLength": 100 },
+        "locationName": { "type": "string", "maxLength": 150 },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "en_route", "idle", "maintenance"] },
+        "driverName": { "type": "string", "maxLength": 100 },
+        "speedKmh": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["tenantId", "name", "lat", "lng", "status"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user records"
+    },
+    "/tenants/{tenantId}/tasks/{taskId}": {
+      "schema": "WorkspaceTask",
+      "description": "Tenant-specific operational tasks"
+    },
+    "/tenants/{tenantId}/fleet/{assetId}": {
+      "schema": "FleetAsset",
+      "description": "Tenant field and fleet assets plotted on Google Maps"
+    }
+  }
+}

@@ -15,6 +15,8 @@ import { FinancialGuardTab } from './components/FinancialGuardTab.tsx';
 import { CreateTenantModal } from './components/CreateTenantModal.tsx';
 import { CreateChannelModal } from './components/CreateChannelModal.tsx';
 import { CreateAgentModal } from './components/CreateAgentModal.tsx';
+import { WorkspaceHubTab } from './components/WorkspaceHubTab.tsx';
+import { GoogleMapsFleetTab } from './components/GoogleMapsFleetTab.tsx';
 
 import {
   Tenant,
@@ -58,6 +60,15 @@ function AppContent() {
   const [isTenantModalOpen, setIsTenantModalOpen] = useState(false);
   const [isChannelModalOpen, setIsChannelModalOpen] = useState(false);
   const [isAgentModalOpen, setIsAgentModalOpen] = useState(false);
+
+  // Google Maps Quota Defense state
+  const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const handleQuotaExceeded = () => setGmpQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
+  }, []);
 
   // Reload data whenever active persona / tenant headers change
   const reloadData = useCallback(async () => {
@@ -214,6 +225,8 @@ function AppContent() {
       case 'tenants': return t.navTenants;
       case 'communication': return t.navCommunication;
       case 'agents': return t.navWorkforce;
+      case 'workspace': return t.navWorkspace;
+      case 'maps': return t.navMaps;
       case 'telegram': return t.navTelegram;
       case 'integrations': return t.navIntegrations;
       case 'audit': return t.navAudit;
@@ -227,6 +240,30 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-slate-100/60 dark:bg-[#090D18] text-slate-900 dark:text-[#F4F7FC] flex flex-col font-sans transition-colors duration-200">
+      {/* Google Maps Platform Client Quota Defense Banner */}
+      {gmpQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm flex items-center justify-between">
+          <span className="mx-auto">
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+          <button
+            onClick={() => setGmpQuotaExceeded(false)}
+            className="text-amber-800 hover:text-amber-950 text-xs font-bold px-2 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* 3-Zone Top Navigation Bar */}
       <Navbar
         activeTabTitle={getTabTitle(activeTab)}
@@ -297,6 +334,14 @@ function AppContent() {
                   onResolveProposal={handleResolveProposal}
                   onSubmitProposal={handleSubmitProposal}
                 />
+              )}
+
+              {activeTab === 'workspace' && (
+                <WorkspaceHubTab currentTenantId={activePersona.tenantId} />
+              )}
+
+              {activeTab === 'maps' && (
+                <GoogleMapsFleetTab />
               )}
 
               {activeTab === 'telegram' && telegramConfig && (

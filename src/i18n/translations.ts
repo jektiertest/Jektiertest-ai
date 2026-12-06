@@ -21,6 +21,8 @@ export interface TranslationDictionary {
   navIntegrations: string;
   navAudit: string;
   navFinancialGuard: string;
+  navWorkspace: string;
+  navMaps: string;
 
   // Workforce OS
   internalWorkforceEnv: string;
@@ -154,6 +156,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'Integrations Catalog',
     navAudit: 'Security & Audit Logs',
     navFinancialGuard: 'Free-Tier Guard',
+    navWorkspace: 'Google Workspace',
+    navMaps: 'Google Maps Ops',
 
     internalWorkforceEnv: 'JEKTIER AI Internal Workforce',
     tenantWorkforceEnv: 'Subscribing Tenant Workforces',
@@ -276,6 +280,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'كتالوج التكاملات',
     navAudit: 'سجلات الأمان والتدقيق',
     navFinancialGuard: 'حارس الخطة المجانية',
+    navWorkspace: 'جوجل وورك سبيس',
+    navMaps: 'خرائط جوجل والعمليات',
 
     internalWorkforceEnv: 'القوى العاملة الذكية الداخلية لجكتير',
     tenantWorkforceEnv: 'قوى العمل الذكية للشركات المشتركة',
@@ -398,6 +404,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'Catalogo Integrazioni',
     navAudit: 'Sicurezza e Registro Audit',
     navFinancialGuard: 'Guardia Free-Tier',
+    navWorkspace: 'Google Workspace',
+    navMaps: 'Google Maps Ops',
 
     internalWorkforceEnv: 'Forza Lavoro Interna JEKTIER AI',
     tenantWorkforceEnv: 'Forza Lavoro Tenant Abbonati',
@@ -520,6 +528,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'Integrationskatalog',
     navAudit: 'Sicherheits-Audit-Logs',
     navFinancialGuard: 'Free-Tier-Wächter',
+    navWorkspace: 'Google Workspace',
+    navMaps: 'Google Maps Ops',
 
     internalWorkforceEnv: 'Interne JEKTIER AI Belegschaft',
     tenantWorkforceEnv: 'Mandanten-Belegschaften',
@@ -642,6 +652,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'Katalog integracji',
     navAudit: 'Dzienniki audytu',
     navFinancialGuard: 'Strażnik Free-Tier',
+    navWorkspace: 'Google Workspace',
+    navMaps: 'Google Maps Ops',
 
     internalWorkforceEnv: 'Wewnętrzna Kadra JEKTIER AI',
     tenantWorkforceEnv: 'Kadra Firm Subskrybujących',
@@ -764,6 +776,8 @@ export const translations: Record<SupportedLanguage, TranslationDictionary> = {
     navIntegrations: 'Katalog integrací',
     navAudit: 'Bezpečnostní záznamy',
     navFinancialGuard: 'Free-Tier strážce',
+    navWorkspace: 'Google Workspace',
+    navMaps: 'Google Maps Ops',
 
     internalWorkforceEnv: 'Interní AI pracovní síla JEKTIER',
     tenantWorkforceEnv: 'Pracovní síly předplatitelských společností',

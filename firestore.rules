@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // User profile access
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isOwner(userId);
+    }
+
+    // Tenant scoped operational data
+    match /tenants/{tenantId} {
+      allow read: if isAuthenticated();
+
+      match /tasks/{taskId} {
+        allow read, write: if isAuthenticated();
+      }
+
+      match /fleet/{assetId} {
+        allow read, write: if isAuthenticated();
+      }
+
+      match /{allChildren=**} {
+        allow read, write: if isAuthenticated();
+      }
+    }
+
+    // Startup connection validation probe
+    match /test/connection {
+      allow read: if true;
+    }
+  }
+}
