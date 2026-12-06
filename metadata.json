@@ -1,0 +1,8 @@
+{
+  "name": "JEKTIER AI — Enterprise AI SaaS Platform",
+  "description": "International AI technology and SaaS platform with Owner Super Admin control, multi-tenant isolation, universal communication hub, Telegram owner bot, and autonomous AI agents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
