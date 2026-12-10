@@ -1643,7 +1643,9 @@ class Database {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
       const data = dataToSave || this.data;
-      fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2), 'utf-8');
+      const tmpFile = `${DB_FILE}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), 'utf-8');
+      fs.renameSync(tmpFile, DB_FILE);
     } catch (e) {
       console.error('Failed to persist db.json:', e);
     }
@@ -1683,7 +1685,8 @@ class Database {
   public updateTenant(id: string, updates: Partial<Tenant>): Tenant | null {
     const index = this.data.tenants.findIndex(t => t.id === id);
     if (index === -1) return null;
-    this.data.tenants[index] = { ...this.data.tenants[index], ...updates };
+    const { id: _id, createdAt: _c, ...safeUpdates } = updates;
+    this.data.tenants[index] = { ...this.data.tenants[index], ...safeUpdates };
     this.save();
     return this.data.tenants[index];
   }
@@ -1746,7 +1749,8 @@ class Database {
   public updateChannel(id: string, updates: Partial<CommunicationChannel>): CommunicationChannel | null {
     const idx = this.data.channels.findIndex(c => c.id === id);
     if (idx === -1) return null;
-    this.data.channels[idx] = { ...this.data.channels[idx], ...updates };
+    const { id: _id, tenantId: _t, ...safeUpdates } = updates;
+    this.data.channels[idx] = { ...this.data.channels[idx], ...safeUpdates };
     this.save();
     return this.data.channels[idx];
   }
@@ -1795,7 +1799,8 @@ class Database {
   public updateDepartment(id: string, updates: Partial<Department>): Department | null {
     const idx = this.data.departments.findIndex(d => d.id === id);
     if (idx === -1) return null;
-    this.data.departments[idx] = { ...this.data.departments[idx], ...updates };
+    const { id: _id, tenantId: _t, ...safeUpdates } = updates;
+    this.data.departments[idx] = { ...this.data.departments[idx], ...safeUpdates };
     this.save();
     return this.data.departments[idx];
   }
@@ -1954,7 +1959,8 @@ class Database {
   public updateAgent(id: string, updates: Partial<AIAgent>): AIAgent | null {
     const idx = this.data.agents.findIndex(a => a.id === id);
     if (idx === -1) return null;
-    this.data.agents[idx] = { ...this.data.agents[idx], ...updates };
+    const { id: _id, tenantId: _t, ...safeUpdates } = updates;
+    this.data.agents[idx] = { ...this.data.agents[idx], ...safeUpdates };
     this.save();
     return this.data.agents[idx];
   }

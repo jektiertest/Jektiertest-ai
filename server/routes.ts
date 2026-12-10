@@ -1,32 +1,184 @@
-import express, { Router } from 'express';
-import type { Request, Response } from 'express';
+import { Router } from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import { db } from './db.ts';
+import type { AIAgent, CommunicationChannel, Department, Integration, Tenant, WorkforceTask } from './db.ts';
 import { runAgentExecution, planGMDirective } from './gemini.ts';
+import {
+  ALLOWED_AGENT_TYPES,
+  ALLOWED_CHANNEL_TYPES,
+  ALLOWED_CONFIG_STATUSES,
+  ALLOWED_ESCALATION_POLICIES,
+  ALLOWED_INTEGRATION_STATUSES,
+  ALLOWED_PERMISSION_LEVELS,
+  ALLOWED_PRIORITIES,
+  ALLOWED_ROLES,
+  ALLOWED_TASK_STATUSES,
+  ALLOWED_TENANT_STATUSES,
+  ALLOWED_TENANT_TIERS,
+  ALLOWED_VISIBILITIES,
+  VERIFIED_DEMO_PERSONAS,
+  createRateLimiter,
+  isEnumValue,
+  isSafeContactOrUrl,
+  isValidEmail,
+  isValidId,
+  pickAllowed,
+  sanitizeString,
+  sanitizeStringArray,
+  type ValidRole,
+} from './security.ts';
 
 export const apiRouter = Router();
 
-// Middleware to extract user session
-function getSessionUser(req: Request) {
-  const roleHeader = (req.headers['x-jektier-role'] as string) || 'owner_superadmin';
-  const tenantHeader = (req.headers['x-jektier-tenant'] as string) || 'tenant-root';
-  const emailHeader = (req.headers['x-jektier-email'] as string) || 'founder@jektier.ai';
+// Sliding-window rate limiters to prevent spam, brute-force, and AI quota exhaustion
+const generalApiLimiter = createRateLimiter({
+  name: 'api-general',
+  windowMs: 60_000,
+  maxRequests: 150,
+  message: 'Too many API requests. Please wait a moment and try again.',
+});
 
-  const user = db.getUsers('owner_superadmin', 'tenant-root').find(u => u.email === emailHeader) || {
-    id: 'user-session',
-    name: roleHeader === 'owner_superadmin' ? 'JEKTIER Founder' : 'Enterprise User',
-    email: emailHeader,
-    role: roleHeader as any,
-    tenantId: tenantHeader,
-    status: 'active' as const,
+const mutationApiLimiter = createRateLimiter({
+  name: 'api-mutation',
+  windowMs: 60_000,
+  maxRequests: 45,
+  message: 'Too many write operations. Please slow down and try again shortly.',
+});
+
+const aiExecutionLimiter = createRateLimiter({
+  name: 'api-ai-exec',
+  windowMs: 60_000,
+  maxRequests: 15,
+  message: 'AI execution rate limit reached to protect free-tier quotas. Please retry in a few seconds.',
+});
+
+apiRouter.use(generalApiLimiter);
+apiRouter.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'DELETE' || req.method === 'PUT') {
+    return mutationApiLimiter(req, res, next);
+  }
+  next();
+});
+
+interface SessionContext {
+  id: string;
+  name: string;
+  email: string;
+  role: ValidRole;
+  tenantId: string;
+  status: 'active' | 'invited' | 'suspended';
+  lastActive: string;
+  authenticated: boolean;
+  spoofAttemptDetected: boolean;
+}
+
+/**
+ * Verifies session persona & tenant context against stored records and demo persona bindings.
+ * Fails closed to least-privilege `readonly` if headers are missing or forged.
+ */
+function getSessionUser(req: Request): SessionContext {
+  const rawEmail = sanitizeString(req.headers['x-jektier-email'], 254).toLowerCase();
+  const rawRole = sanitizeString(req.headers['x-jektier-role'], 40);
+  const rawTenant = sanitizeString(req.headers['x-jektier-tenant'], 80);
+
+  if (!rawEmail) {
+    return {
+      id: 'user-anonymous',
+      name: 'Unauthenticated Visitor',
+      email: '',
+      role: 'readonly',
+      tenantId: 'none',
+      status: 'active',
+      lastActive: new Date().toISOString(),
+      authenticated: false,
+      spoofAttemptDetected: false,
+    };
+  }
+
+  // Verify against registered users in DB or trusted DEMO_PERSONAS
+  const dbUser = db
+    .getData()
+    .users.find(u => u.email.toLowerCase() === rawEmail && u.status === 'active');
+  const demoPersona = VERIFIED_DEMO_PERSONAS[rawEmail];
+
+  const authoritativeRecord = dbUser || demoPersona;
+  if (!authoritativeRecord) {
+    return {
+      id: 'user-unverified',
+      name: 'Unverified Session',
+      email: rawEmail,
+      role: 'readonly',
+      tenantId: 'none',
+      status: 'active',
+      lastActive: new Date().toISOString(),
+      authenticated: false,
+      spoofAttemptDetected: true,
+    };
+  }
+
+  // Reject privilege escalation or cross-tenant spoofing via mismatched headers
+  const roleMatches = !rawRole || rawRole === authoritativeRecord.role;
+  const tenantMatches = !rawTenant || rawTenant === authoritativeRecord.tenantId;
+
+  if (!roleMatches || !tenantMatches) {
+    return {
+      id: authoritativeRecord.id,
+      name: authoritativeRecord.name,
+      email: rawEmail,
+      role: 'readonly',
+      tenantId: authoritativeRecord.tenantId,
+      status: 'active',
+      lastActive: new Date().toISOString(),
+      authenticated: false,
+      spoofAttemptDetected: true,
+    };
+  }
+
+  return {
+    id: authoritativeRecord.id,
+    name: authoritativeRecord.name,
+    email: rawEmail,
+    role: authoritativeRecord.role,
+    tenantId: authoritativeRecord.tenantId,
+    status: 'active',
     lastActive: new Date().toISOString(),
+    authenticated: true,
+    spoofAttemptDetected: false,
   };
+}
 
+function requireAuthenticated(req: Request, res: Response): SessionContext | null {
+  const user = getSessionUser(req);
+  if (user.spoofAttemptDetected) {
+    db.addAuditLog({
+      actor: user.email || 'Unknown',
+      actorEmail: user.email || 'unknown@jektier.ai',
+      actorRole: 'unauthorized',
+      tenantId: user.tenantId || 'tenant-root',
+      tenantName: 'Security Sentinel',
+      action: 'SESSION_HEADER_MISMATCH_BLOCKED',
+      category: 'security',
+      severity: 'critical',
+      details: `Blocked session with mismatched role/tenant claims for ${user.email || 'anonymous'}.`,
+    });
+    res.status(403).json({ error: 'Session verification failed: invalid role or tenant claim.' });
+    return null;
+  }
+  if (!user.authenticated) {
+    res.status(401).json({ error: 'Authentication required for this workspace endpoint.' });
+    return null;
+  }
   return user;
+}
+
+function canExecuteWrite(role: ValidRole): boolean {
+  return role !== 'readonly';
 }
 
 // 1. Auth & Session Management
 apiRouter.get('/auth/me', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const tenant = db.getTenantById(user.tenantId);
   res.json({
     user,
@@ -37,33 +189,44 @@ apiRouter.get('/auth/me', (req: Request, res: Response) => {
 
 // 2. Tenants / Companies Management
 apiRouter.get('/tenants', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const tenants = db.getTenants(user.role, user.tenantId);
   res.json({ tenants });
 });
 
 apiRouter.post('/tenants', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Only Platform Owner can provision new tenant accounts.' });
   }
 
-  const { name, industry, country, tier, adminEmail, notes } = req.body;
-  if (!name || !adminEmail) {
-    return res.status(400).json({ error: 'Company Name and Admin Email are required.' });
+  const name = sanitizeString(req.body?.name, 120);
+  const industry = sanitizeString(req.body?.industry, 100) || 'General Enterprise';
+  const country = sanitizeString(req.body?.country, 80) || 'International';
+  const tier = isEnumValue(req.body?.tier, ALLOWED_TENANT_TIERS) ? req.body.tier : 'Starter';
+  const adminEmail = sanitizeString(req.body?.adminEmail, 254).toLowerCase();
+  const notes = sanitizeString(req.body?.notes, 1000, true);
+
+  if (!name || name.length < 2) {
+    return res.status(400).json({ error: 'Valid Company Name (at least 2 characters) is required.' });
+  }
+  if (!isValidEmail(adminEmail)) {
+    return res.status(400).json({ error: 'A valid Administrator Email address is required.' });
   }
 
-  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `tenant-${Date.now().toString(36)}`;
   const tenant = db.addTenant({
     name,
     slug,
-    industry: industry || 'General Enterprise',
-    country: country || 'International',
+    industry,
+    country,
     status: 'active',
-    tier: tier || 'Starter',
+    tier,
     adminEmail,
-    maxAiRunsQuota: tier === 'Enterprise' ? 10000 : tier === 'Scale' ? 5000 : 1000,
-    notes: notes || '',
+    maxAiRunsQuota: tier === 'Enterprise' ? 10000 : tier === 'Scale' ? 5000 : tier === 'Free Sandbox' ? 500 : 1000,
+    notes,
   });
 
   // Provision company admin user automatically
@@ -108,14 +271,48 @@ apiRouter.post('/tenants', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/tenants/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid tenant ID format.' });
+  }
 
-  if (user.role !== 'owner_superadmin' && user.tenantId !== id) {
+  if (user.role !== 'owner_superadmin' && (user.role !== 'company_admin' || user.tenantId !== id)) {
     return res.status(403).json({ error: 'Unauthorized to modify this tenant.' });
   }
 
-  const updated = db.updateTenant(id, req.body);
+  const rawPatch = pickAllowed<Tenant>(req.body, ['name', 'industry', 'country', 'status', 'tier', 'notes']);
+  const safePatch: Partial<Tenant> = {};
+
+  if (rawPatch.name !== undefined) {
+    const cleanName = sanitizeString(rawPatch.name, 120);
+    if (!cleanName) return res.status(400).json({ error: 'Tenant name cannot be empty.' });
+    safePatch.name = cleanName;
+  }
+  if (rawPatch.industry !== undefined) safePatch.industry = sanitizeString(rawPatch.industry, 100);
+  if (rawPatch.country !== undefined) safePatch.country = sanitizeString(rawPatch.country, 80);
+  if (rawPatch.notes !== undefined) safePatch.notes = sanitizeString(rawPatch.notes, 1000, true);
+  if (rawPatch.status !== undefined) {
+    if (user.role !== 'owner_superadmin') {
+      return res.status(403).json({ error: 'Only Platform Owner can change tenant status.' });
+    }
+    if (!isEnumValue(rawPatch.status, ALLOWED_TENANT_STATUSES)) {
+      return res.status(400).json({ error: 'Invalid tenant status.' });
+    }
+    safePatch.status = rawPatch.status;
+  }
+  if (rawPatch.tier !== undefined) {
+    if (user.role !== 'owner_superadmin') {
+      return res.status(403).json({ error: 'Only Platform Owner can change tenant tier.' });
+    }
+    if (!isEnumValue(rawPatch.tier, ALLOWED_TENANT_TIERS)) {
+      return res.status(400).json({ error: 'Invalid tenant tier.' });
+    }
+    safePatch.tier = rawPatch.tier;
+  }
+
+  const updated = db.updateTenant(id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Tenant not found.' });
 
   db.addAuditLog({
@@ -135,28 +332,45 @@ apiRouter.patch('/tenants/:id', (req: Request, res: Response) => {
 
 // 3. User Management
 apiRouter.get('/users', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
   const users = db.getUsers(user.role, user.tenantId, filterTenantId);
   res.json({ users });
 });
 
 apiRouter.post('/users', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const { tenantId, name, email, role, department } = req.body;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
 
   if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
     return res.status(403).json({ error: 'Insufficient permissions to invite users.' });
   }
 
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
+  const name = sanitizeString(req.body?.name, 100);
+  const email = sanitizeString(req.body?.email, 254).toLowerCase();
+  const requestedRole = sanitizeString(req.body?.role, 40) || 'employee';
+  const department = sanitizeString(req.body?.department, 100) || 'Operations';
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  if (!name || !isValidEmail(email)) {
+    return res.status(400).json({ error: 'Valid user name and email are required.' });
+  }
+  if (!isEnumValue(requestedRole, ALLOWED_ROLES)) {
+    return res.status(400).json({ error: 'Invalid role specified.' });
+  }
+  if (requestedRole === 'owner_superadmin' && user.role !== 'owner_superadmin') {
+    return res.status(403).json({ error: 'Only Platform Owner can assign superadmin privileges.' });
+  }
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
   const newUser = db.addUser({
     tenantId: targetTenantId,
     name,
     email,
-    role: role || 'employee',
+    role: requestedRole,
     status: 'active',
-    department: department || 'Operations',
+    department,
   });
 
   db.addAuditLog({
@@ -168,7 +382,7 @@ apiRouter.post('/users', (req: Request, res: Response) => {
     action: 'USER_CREATED',
     category: 'security',
     severity: 'info',
-    details: `Added new user ${name} (${email}) with role ${role}.`,
+    details: `Added new user ${name} (${email}) with role ${requestedRole}.`,
   });
 
   res.status(201).json({ user: newUser });
@@ -176,20 +390,48 @@ apiRouter.post('/users', (req: Request, res: Response) => {
 
 // 4. Universal Communication Hub
 apiRouter.get('/channels', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
   const channels = db.getChannels(user.role, user.tenantId, filterTenantId);
   res.json({ channels });
 });
 
 apiRouter.post('/channels', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
     return res.status(403).json({ error: 'Insufficient permissions to create communication channels.' });
   }
 
-  const {
-    tenantId,
+  const channelType = isEnumValue(req.body?.channelType, ALLOWED_CHANNEL_TYPES) ? req.body.channelType : 'custom';
+  const channelName = sanitizeString(req.body?.channelName, 120);
+  const contactValue = sanitizeString(req.body?.contactValue, 300);
+  const displayLabel = sanitizeString(req.body?.displayLabel, 120) || channelName;
+  const icon = sanitizeString(req.body?.icon, 40) || 'MessageSquare';
+  const visibility = isEnumValue(req.body?.visibility, ALLOWED_VISIBILITIES) ? req.body.visibility : 'public';
+  const displayOrder = typeof req.body?.displayOrder === 'number' && Number.isFinite(req.body.displayOrder)
+    ? Math.max(1, Math.min(100, Math.round(req.body.displayOrder)))
+    : 1;
+  const isApiIntegrated = Boolean(req.body?.isApiIntegrated);
+  const configurationStatus = isEnumValue(req.body?.configurationStatus, ALLOWED_CONFIG_STATUSES)
+    ? req.body.configurationStatus
+    : (isApiIntegrated ? 'auth_required' : 'link_configured');
+  const apiProvider = sanitizeString(req.body?.apiProvider, 100) || undefined;
+  const notes = sanitizeString(req.body?.notes, 500, true) || undefined;
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  if (!channelName || !contactValue) {
+    return res.status(400).json({ error: 'Channel name and contact value are required.' });
+  }
+  if (!isSafeContactOrUrl(contactValue)) {
+    return res.status(400).json({ error: 'Unsafe URL or contact scheme rejected.' });
+  }
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
+
+  const channel = db.addChannel({
+    tenantId: targetTenantId,
     channelType,
     channelName,
     contactValue,
@@ -199,23 +441,6 @@ apiRouter.post('/channels', (req: Request, res: Response) => {
     displayOrder,
     configurationStatus,
     isApiIntegrated,
-    apiProvider,
-    notes,
-  } = req.body;
-
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
-
-  const channel = db.addChannel({
-    tenantId: targetTenantId,
-    channelType: channelType || 'custom',
-    channelName,
-    contactValue,
-    displayLabel: displayLabel || channelName,
-    icon: icon || 'MessageSquare',
-    visibility: visibility || 'public',
-    displayOrder: displayOrder || 1,
-    configurationStatus: configurationStatus || (isApiIntegrated ? 'auth_required' : 'link_configured'),
-    isApiIntegrated: !!isApiIntegrated,
     apiProvider,
     notes,
     lastPing: new Date().toISOString(),
@@ -237,33 +462,90 @@ apiRouter.post('/channels', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/channels/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid channel ID format.' });
+  }
+  if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
+    return res.status(403).json({ error: 'Insufficient permissions to modify communication channels.' });
+  }
 
-  const updated = db.updateChannel(id, req.body);
-  if (!updated) return res.status(404).json({ error: 'Channel not found.' });
+  const existing = db.getChannels('owner_superadmin', 'tenant-root').find(c => c.id === id);
+  if (!existing) return res.status(404).json({ error: 'Channel not found.' });
+  if (user.role !== 'owner_superadmin' && existing.tenantId !== user.tenantId) {
+    return res.status(403).json({ error: 'Strict Tenant Isolation: Unauthorized to modify this channel.' });
+  }
 
+  const rawPatch = pickAllowed<CommunicationChannel>(req.body, [
+    'channelName',
+    'contactValue',
+    'displayLabel',
+    'visibility',
+    'configurationStatus',
+    'notes',
+  ]);
+  const safePatch: Partial<CommunicationChannel> = {};
+  if (rawPatch.channelName !== undefined) safePatch.channelName = sanitizeString(rawPatch.channelName, 120);
+  if (rawPatch.displayLabel !== undefined) safePatch.displayLabel = sanitizeString(rawPatch.displayLabel, 120);
+  if (rawPatch.notes !== undefined) safePatch.notes = sanitizeString(rawPatch.notes, 500, true);
+  if (rawPatch.visibility !== undefined && isEnumValue(rawPatch.visibility, ALLOWED_VISIBILITIES)) {
+    safePatch.visibility = rawPatch.visibility;
+  }
+  if (rawPatch.configurationStatus !== undefined && isEnumValue(rawPatch.configurationStatus, ALLOWED_CONFIG_STATUSES)) {
+    safePatch.configurationStatus = rawPatch.configurationStatus;
+  }
+  if (rawPatch.contactValue !== undefined) {
+    const cleanVal = sanitizeString(rawPatch.contactValue, 300);
+    if (!isSafeContactOrUrl(cleanVal)) {
+      return res.status(400).json({ error: 'Unsafe URL or contact scheme rejected.' });
+    }
+    safePatch.contactValue = cleanVal;
+  }
+
+  const updated = db.updateChannel(id, safePatch);
   res.json({ channel: updated });
 });
 
 apiRouter.delete('/channels/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid channel ID format.' });
+  }
 
   if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
     return res.status(403).json({ error: 'Insufficient permissions to delete channels.' });
   }
 
-  const success = db.deleteChannel(id);
-  if (!success) return res.status(404).json({ error: 'Channel not found.' });
+  const existing = db.getChannels('owner_superadmin', 'tenant-root').find(c => c.id === id);
+  if (!existing) return res.status(404).json({ error: 'Channel not found.' });
+  if (user.role !== 'owner_superadmin' && existing.tenantId !== user.tenantId) {
+    return res.status(403).json({ error: 'Strict Tenant Isolation: Cannot delete another tenant\'s channel.' });
+  }
 
+  db.deleteChannel(id);
   res.json({ success: true });
 });
 
 apiRouter.post('/channels/:id/test-ping', (req: Request, res: Response) => {
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot initiate channel handshakes.' });
+  }
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid channel ID format.' });
+  }
   const channel = db.getChannels('owner_superadmin', 'tenant-root').find(c => c.id === id);
   if (!channel) return res.status(404).json({ error: 'Channel not found.' });
+
+  if (user.role !== 'owner_superadmin' && channel.tenantId !== user.tenantId) {
+    return res.status(403).json({ error: 'Strict Tenant Isolation: Unauthorized to ping another tenant\'s channel.' });
+  }
 
   const updated = db.updateChannel(id, { lastPing: new Date().toISOString() });
   res.json({
@@ -281,32 +563,44 @@ apiRouter.post('/channels/:id/test-ping', (req: Request, res: Response) => {
 
 // A. Departments API
 apiRouter.get('/workforce/departments', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
   const departments = db.getDepartments(user.role, user.tenantId, filterTenantId);
   res.json({ departments });
 });
 
 apiRouter.post('/workforce/departments', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const { tenantId, name, code, description, icon, directorName, directorRole, isInternal } = req.body;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
 
   if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
     return res.status(403).json({ error: 'Insufficient authority to create workforce departments.' });
   }
 
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
+  const name = sanitizeString(req.body?.name, 120);
+  if (!name) {
+    return res.status(400).json({ error: 'Department name is required.' });
+  }
+  const code = sanitizeString(req.body?.code, 20) || name.slice(0, 4).toUpperCase();
+  const description = sanitizeString(req.body?.description, 500, true);
+  const icon = sanitizeString(req.body?.icon, 40) || 'Building2';
+  const directorName = sanitizeString(req.body?.directorName, 100) || 'Department Director Agent';
+  const directorRole = sanitizeString(req.body?.directorRole, 100) || `${name} Director`;
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
   const isHQ = targetTenantId === 'tenant-root';
 
   const newDept = db.addDepartment({
     tenantId: targetTenantId,
     name,
-    code: code || name.slice(0, 4).toUpperCase(),
-    description: description || '',
-    icon: icon || 'Building2',
+    code,
+    description,
+    icon,
     directorAgentId: `agent-${Date.now().toString(36)}`,
-    directorName: directorName || 'Department Director Agent',
-    directorRole: directorRole || `${name} Director`,
+    directorName,
+    directorRole,
     specialistAgentIds: [],
     teams: [],
     healthStatus: 'optimal',
@@ -329,8 +623,15 @@ apiRouter.post('/workforce/departments', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/workforce/departments/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid department ID format.' });
+  }
+  if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
+    return res.status(403).json({ error: 'Insufficient authority to update workforce departments.' });
+  }
 
   const dept = db.getDepartmentById(id);
   if (!dept) return res.status(404).json({ error: 'Department not found.' });
@@ -339,23 +640,57 @@ apiRouter.patch('/workforce/departments/:id', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'Unauthorized to modify another company\'s department.' });
   }
 
-  const updated = db.updateDepartment(id, req.body);
+  const rawPatch = pickAllowed<Department>(req.body, ['name', 'description', 'directorName', 'directorRole', 'healthStatus']);
+  const safePatch: Partial<Department> = {};
+  if (rawPatch.name !== undefined) safePatch.name = sanitizeString(rawPatch.name, 120);
+  if (rawPatch.description !== undefined) safePatch.description = sanitizeString(rawPatch.description, 500, true);
+  if (rawPatch.directorName !== undefined) safePatch.directorName = sanitizeString(rawPatch.directorName, 100);
+  if (rawPatch.directorRole !== undefined) safePatch.directorRole = sanitizeString(rawPatch.directorRole, 100);
+  if (rawPatch.healthStatus !== undefined && isEnumValue(rawPatch.healthStatus, ['optimal', 'warning', 'needs_attention'] as const)) {
+    safePatch.healthStatus = rawPatch.healthStatus;
+  }
+
+  const updated = db.updateDepartment(id, safePatch);
   res.json({ department: updated });
 });
 
 // B. Tasks & Delegation API
 apiRouter.get('/workforce/tasks', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
-  const departmentId = req.query.departmentId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
+  const departmentId = typeof req.query.departmentId === 'string' && isValidId(req.query.departmentId) ? req.query.departmentId : undefined;
   const tasks = db.getTasks(user.role, user.tenantId, filterTenantId, departmentId);
   res.json({ tasks });
 });
 
 apiRouter.post('/workforce/tasks', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const {
-    tenantId,
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot create workforce tasks.' });
+  }
+
+  const title = sanitizeString(req.body?.title, 200);
+  if (!title) {
+    return res.status(400).json({ error: 'Task title is required.' });
+  }
+  const description = sanitizeString(req.body?.description, 2000, true);
+  const assignedByAgentId = sanitizeString(req.body?.assignedByAgentId, 80) || user.id;
+  const assignedByName = sanitizeString(req.body?.assignedByName, 100) || user.name;
+  const assignedToAgentId = sanitizeString(req.body?.assignedToAgentId, 80) || 'agent-gm';
+  const assignedToName = sanitizeString(req.body?.assignedToName, 100) || 'AI General Manager';
+  const departmentId = sanitizeString(req.body?.departmentId, 80) || 'dept-hq-exec';
+  const departmentName = sanitizeString(req.body?.departmentName, 120) || 'Executive Governance';
+  const priority = isEnumValue(req.body?.priority, ALLOWED_PRIORITIES) ? req.body.priority : 'medium';
+  const requiresOwnerApproval = Boolean(req.body?.requiresOwnerApproval);
+  const inputData = sanitizeString(req.body?.inputData, 2000, true);
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
+
+  const task = db.addTask({
+    tenantId: targetTenantId,
     title,
     description,
     assignedByAgentId,
@@ -365,29 +700,12 @@ apiRouter.post('/workforce/tasks', (req: Request, res: Response) => {
     departmentId,
     departmentName,
     priority,
-    requiresOwnerApproval,
-    inputData,
-  } = req.body;
-
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
-
-  const task = db.addTask({
-    tenantId: targetTenantId,
-    title,
-    description: description || '',
-    assignedByAgentId: assignedByAgentId || user.id,
-    assignedByName: assignedByName || user.name,
-    assignedToAgentId: assignedToAgentId || 'agent-gm',
-    assignedToName: assignedToName || 'AI General Manager',
-    departmentId: departmentId || 'dept-hq-exec',
-    departmentName: departmentName || 'Executive Governance',
-    priority: priority || 'medium',
     status: requiresOwnerApproval ? 'pending' : 'in_progress',
-    requiresOwnerApproval: !!requiresOwnerApproval,
+    requiresOwnerApproval,
     ownerApproved: !requiresOwnerApproval || user.role === 'owner_superadmin',
-    inputData: inputData || '',
+    inputData,
     resultData: null,
-    delegationChain: [user.name, assignedToName || 'AI General Manager'],
+    delegationChain: [user.name, assignedToName],
   });
 
   db.addAuditLog({
@@ -406,18 +724,52 @@ apiRouter.post('/workforce/tasks', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/workforce/tasks/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot update tasks.' });
+  }
   const { id } = req.params;
-  const updated = db.updateTask(id, req.body);
-  if (!updated) return res.status(404).json({ error: 'Task not found.' });
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid task ID format.' });
+  }
+
+  const existing = db.getData().tasks.find(t => t.id === id);
+  if (!existing) return res.status(404).json({ error: 'Task not found.' });
+  if (user.role !== 'owner_superadmin' && existing.tenantId !== user.tenantId) {
+    return res.status(403).json({ error: 'Unauthorized to modify another tenant\'s task.' });
+  }
+
+  const rawPatch = pickAllowed<WorkforceTask>(req.body, ['status', 'priority', 'description']);
+  const safePatch: Partial<WorkforceTask> = {};
+  if (rawPatch.status !== undefined && isEnumValue(rawPatch.status, ALLOWED_TASK_STATUSES)) {
+    safePatch.status = rawPatch.status;
+  }
+  if (rawPatch.priority !== undefined && isEnumValue(rawPatch.priority, ALLOWED_PRIORITIES)) {
+    safePatch.priority = rawPatch.priority;
+  }
+  if (rawPatch.description !== undefined) {
+    safePatch.description = sanitizeString(rawPatch.description, 2000, true);
+  }
+
+  const updated = db.updateTask(id, safePatch);
   res.json({ task: updated });
 });
 
 // Delegate and execute task using specialist AI agent
-apiRouter.post('/workforce/tasks/:id/delegate', async (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+apiRouter.post('/workforce/tasks/:id/delegate', aiExecutionLimiter, async (req: Request, res: Response) => {
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot execute AI delegations.' });
+  }
+
   const { id } = req.params;
-  const { targetAgentId, instructions } = req.body;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid task ID format.' });
+  }
+  const targetAgentId = sanitizeString(req.body?.targetAgentId, 80);
+  const instructions = sanitizeString(req.body?.instructions, 2000, true);
 
   const task = db.getData().tasks.find(t => t.id === id);
   if (!task) return res.status(404).json({ error: 'Task not found.' });
@@ -428,6 +780,9 @@ apiRouter.post('/workforce/tasks/:id/delegate', async (req: Request, res: Respon
 
   const targetAgent = db.getAgentById(targetAgentId || task.assignedToAgentId);
   if (!targetAgent) return res.status(404).json({ error: 'Assigned specialist agent not found.' });
+  if (user.role !== 'owner_superadmin' && targetAgent.tenantId !== user.tenantId) {
+    return res.status(403).json({ error: 'Strict Tenant Isolation: Agent belongs to a different tenant.' });
+  }
 
   const tenant = db.getTenantById(task.tenantId);
   const companyContext = tenant ? `Company: ${tenant.name}, Partition: ${tenant.industry}` : 'JEKTIER Enterprise';
@@ -440,7 +795,6 @@ apiRouter.post('/workforce/tasks/:id/delegate', async (req: Request, res: Respon
     tools: targetAgent.tools,
   });
 
-  // Record agent execution
   db.recordExecution({
     agentId: targetAgent.id,
     agentName: targetAgent.name,
@@ -452,7 +806,6 @@ apiRouter.post('/workforce/tasks/:id/delegate', async (req: Request, res: Respon
     latencyMs: executionResult.latencyMs,
   });
 
-  // Update Task with completion and delegation chain
   const updatedChain = [...task.delegationChain];
   if (!updatedChain.includes(targetAgent.name)) {
     updatedChain.push(targetAgent.name);
@@ -483,16 +836,22 @@ apiRouter.post('/workforce/tasks/:id/delegate', async (req: Request, res: Respon
 });
 
 // General Manager Directive Planner
-apiRouter.post('/workforce/gm/plan', async (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const { directive, tenantId } = req.body;
-
-  if (!directive || typeof directive !== 'string') {
-    return res.status(400).json({ error: 'Founder directive is required.' });
+apiRouter.post('/workforce/gm/plan', aiExecutionLimiter, async (req: Request, res: Response) => {
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (user.role !== 'owner_superadmin' && user.role !== 'company_admin' && user.role !== 'manager') {
+    return res.status(403).json({ error: 'Executive or administrative authority required for GM directive planning.' });
   }
 
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || 'tenant-root') : user.tenantId;
-  const departments = db.getDepartments(user.role, targetTenantId);
+  const directive = sanitizeString(req.body?.directive, 2000, true);
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  if (!directive || directive.length < 3) {
+    return res.status(400).json({ error: 'Valid founder directive is required.' });
+  }
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || 'tenant-root') : user.tenantId;
+  const departments = db.getDepartments(user.role, targetTenantId, targetTenantId);
 
   const plan = await planGMDirective(
     directive,
@@ -504,7 +863,6 @@ apiRouter.post('/workforce/gm/plan', async (req: Request, res: Response) => {
     }))
   );
 
-  // Automatically create pending workforce tasks for the General Manager
   const createdTasks = plan.delegations.map(del => {
     return db.addTask({
       tenantId: targetTenantId,
@@ -546,27 +904,47 @@ apiRouter.post('/workforce/gm/plan', async (req: Request, res: Response) => {
 
 // C. HR Workforce Recruitment Proposals API
 apiRouter.get('/workforce/proposals', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
   const proposals = db.getProposals(user.role, user.tenantId, filterTenantId);
   res.json({ proposals });
 });
 
 apiRouter.post('/workforce/proposals', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const { tenantId, roleTitle, departmentId, departmentName, reasonForNeed, suggestedResponsibilities, suggestedTools, workloadJustification } = req.body;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot submit recruitment proposals.' });
+  }
 
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
+  const roleTitle = sanitizeString(req.body?.roleTitle, 120);
+  if (!roleTitle) {
+    return res.status(400).json({ error: 'Role title is required.' });
+  }
+  const departmentId = sanitizeString(req.body?.departmentId, 80) || 'dept-hq-hr';
+  const departmentName = sanitizeString(req.body?.departmentName, 120) || 'HR & Workforce Planning';
+  const reasonForNeed = sanitizeString(req.body?.reasonForNeed, 1000, true) || 'Identified capacity bottleneck in departmental operations.';
+  const suggestedResponsibilities = Array.isArray(req.body?.suggestedResponsibilities)
+    ? sanitizeStringArray(req.body.suggestedResponsibilities, 20, 200)
+    : [sanitizeString(req.body?.suggestedResponsibilities, 200)].filter(Boolean);
+  const suggestedTools = Array.isArray(req.body?.suggestedTools)
+    ? sanitizeStringArray(req.body.suggestedTools, 20, 80)
+    : ['knowledge_base'];
+  const workloadJustification = sanitizeString(req.body?.workloadJustification, 1000, true) || 'Workforce audit indicated growing task volume.';
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
 
   const proposal = db.addProposal({
     tenantId: targetTenantId,
     roleTitle,
-    departmentId: departmentId || 'dept-hq-hr',
-    departmentName: departmentName || 'HR & Workforce Planning',
-    reasonForNeed: reasonForNeed || 'Identified capacity bottleneck in departmental operations.',
-    suggestedResponsibilities: Array.isArray(suggestedResponsibilities) ? suggestedResponsibilities : [suggestedResponsibilities],
-    suggestedTools: Array.isArray(suggestedTools) ? suggestedTools : ['knowledge_base'],
-    workloadJustification: workloadJustification || 'Workforce audit indicated growing task volume.',
+    departmentId,
+    departmentName,
+    reasonForNeed,
+    suggestedResponsibilities,
+    suggestedTools,
+    workloadJustification,
     status: 'pending_owner_approval',
     isInternal: targetTenantId === 'tenant-root',
   });
@@ -587,13 +965,20 @@ apiRouter.post('/workforce/proposals', (req: Request, res: Response) => {
 });
 
 apiRouter.post('/workforce/proposals/:id/resolve', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Only Platform Owner can authorize recruitment or activation of AI Agents.' });
   }
 
   const { id } = req.params;
-  const { action } = req.body; // 'approved' | 'rejected'
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid proposal ID format.' });
+  }
+  const action = req.body?.action;
+  if (action !== 'approved' && action !== 'rejected') {
+    return res.status(400).json({ error: 'Action must be either "approved" or "rejected".' });
+  }
 
   const resolved = db.resolveProposal(id, action);
   if (!resolved) return res.status(404).json({ error: 'Proposal not found.' });
@@ -615,60 +1000,70 @@ apiRouter.post('/workforce/proposals/:id/resolve', (req: Request, res: Response)
 
 // D. AI Agents CRUD & Run API
 apiRouter.get('/agents', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const filterTenantId = req.query.tenantId as string | undefined;
-  const departmentId = req.query.departmentId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const filterTenantId = typeof req.query.tenantId === 'string' && isValidId(req.query.tenantId) ? req.query.tenantId : undefined;
+  const departmentId = typeof req.query.departmentId === 'string' && isValidId(req.query.departmentId) ? req.query.departmentId : undefined;
   const agents = db.getAgents(user.role, user.tenantId, filterTenantId, departmentId);
   res.json({ agents });
 });
 
 apiRouter.post('/agents', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
     return res.status(403).json({ error: 'Unauthorized to configure AI agents.' });
   }
 
-  const {
-    tenantId,
+  const name = sanitizeString(req.body?.name, 120);
+  const systemPrompt = sanitizeString(req.body?.systemPrompt, 4000, true) || 'You are an intelligent enterprise AI assistant.';
+  if (!name) {
+    return res.status(400).json({ error: 'Agent name is required.' });
+  }
+
+  const type = isEnumValue(req.body?.type, ALLOWED_AGENT_TYPES) ? req.body.type : 'customer_support';
+  const description = sanitizeString(req.body?.description, 500, true);
+  const responsibilities = Array.isArray(req.body?.responsibilities)
+    ? sanitizeStringArray(req.body.responsibilities, 20, 250)
+    : [sanitizeString(req.body?.responsibilities, 250)].filter(Boolean);
+  const permissionLevel = isEnumValue(req.body?.permissionLevel, ALLOWED_PERMISSION_LEVELS) ? req.body.permissionLevel : 'read';
+  const tools = sanitizeStringArray(req.body?.tools, 25, 80);
+  const humanEscalationPolicy = isEnumValue(req.body?.humanEscalationPolicy, ALLOWED_ESCALATION_POLICIES)
+    ? req.body.humanEscalationPolicy
+    : 'always_escalate_sensitive';
+  const departmentId = sanitizeString(req.body?.departmentId, 80) || undefined;
+  const departmentName = sanitizeString(req.body?.departmentName, 120) || undefined;
+  const hierarchyLevel = isEnumValue(req.body?.hierarchyLevel, ['general_manager', 'department_director', 'team_lead', 'specialist_agent'] as const)
+    ? req.body.hierarchyLevel
+    : 'specialist_agent';
+  const reportsToAgentId = sanitizeString(req.body?.reportsToAgentId, 80) || undefined;
+  const reportsToName = sanitizeString(req.body?.reportsToName, 120) || undefined;
+  const skills = sanitizeStringArray(req.body?.skills, 25, 100);
+  const requestedTenantId = sanitizeString(req.body?.tenantId, 80);
+
+  const targetTenantId = user.role === 'owner_superadmin' ? (requestedTenantId || user.tenantId) : user.tenantId;
+  const isInternalWorkforce = user.role === 'owner_superadmin' ? Boolean(req.body?.isInternalWorkforce) : false;
+
+  const agent = db.addAgent({
+    tenantId: targetTenantId,
     name,
     type,
     description,
     responsibilities,
     systemPrompt,
+    status: 'active',
     permissionLevel,
     tools,
     humanEscalationPolicy,
+    modelTarget: 'gemini-4-hydrogen',
     departmentId,
     departmentName,
     hierarchyLevel,
     reportsToAgentId,
     reportsToName,
     skills,
-    isInternalWorkforce,
-  } = req.body;
-
-  const targetTenantId = user.role === 'owner_superadmin' ? (tenantId || user.tenantId) : user.tenantId;
-
-  const agent = db.addAgent({
-    tenantId: targetTenantId,
-    name,
-    type: type || 'customer_support',
-    description: description || '',
-    responsibilities: Array.isArray(responsibilities) ? responsibilities : [responsibilities],
-    systemPrompt: systemPrompt || 'You are an intelligent enterprise AI assistant.',
-    status: 'active',
-    permissionLevel: permissionLevel || 'read',
-    tools: Array.isArray(tools) ? tools : [],
-    humanEscalationPolicy: humanEscalationPolicy || 'always_escalate_sensitive',
-    modelTarget: 'gemini-4-hydrogen',
-    departmentId,
-    departmentName,
-    hierarchyLevel: hierarchyLevel || 'specialist_agent',
-    reportsToAgentId,
-    reportsToName,
-    skills: Array.isArray(skills) ? skills : [],
     kpiMetrics: { tasksCompleted: 0, avgLatencyMs: 0, successRate: 100, satisfactionRating: 5.0 },
-    isInternalWorkforce: !!isInternalWorkforce,
+    isInternalWorkforce,
   });
 
   db.addAuditLog({
@@ -687,8 +1082,15 @@ apiRouter.post('/agents', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/agents/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid agent ID format.' });
+  }
+  if (user.role !== 'owner_superadmin' && user.role !== 'company_admin') {
+    return res.status(403).json({ error: 'Unauthorized to update AI agent configuration.' });
+  }
 
   const agent = db.getAgentById(id);
   if (!agent) return res.status(404).json({ error: 'Agent not found.' });
@@ -697,16 +1099,50 @@ apiRouter.patch('/agents/:id', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'Unauthorized to update this agent.' });
   }
 
-  const updated = db.updateAgent(id, req.body);
+  const rawPatch = pickAllowed<AIAgent>(req.body, [
+    'name',
+    'description',
+    'systemPrompt',
+    'status',
+    'permissionLevel',
+    'humanEscalationPolicy',
+    'tools',
+    'responsibilities',
+  ]);
+  const safePatch: Partial<AIAgent> = {};
+  if (rawPatch.name !== undefined) safePatch.name = sanitizeString(rawPatch.name, 120);
+  if (rawPatch.description !== undefined) safePatch.description = sanitizeString(rawPatch.description, 500, true);
+  if (rawPatch.systemPrompt !== undefined) safePatch.systemPrompt = sanitizeString(rawPatch.systemPrompt, 4000, true);
+  if (rawPatch.status !== undefined && isEnumValue(rawPatch.status, ['active', 'standby', 'paused', 'error'] as const)) {
+    safePatch.status = rawPatch.status;
+  }
+  if (rawPatch.permissionLevel !== undefined && isEnumValue(rawPatch.permissionLevel, ALLOWED_PERMISSION_LEVELS)) {
+    safePatch.permissionLevel = rawPatch.permissionLevel;
+  }
+  if (rawPatch.humanEscalationPolicy !== undefined && isEnumValue(rawPatch.humanEscalationPolicy, ALLOWED_ESCALATION_POLICIES)) {
+    safePatch.humanEscalationPolicy = rawPatch.humanEscalationPolicy;
+  }
+  if (rawPatch.tools !== undefined) safePatch.tools = sanitizeStringArray(rawPatch.tools, 25, 80);
+  if (rawPatch.responsibilities !== undefined) safePatch.responsibilities = sanitizeStringArray(rawPatch.responsibilities, 20, 250);
+
+  const updated = db.updateAgent(id, safePatch);
   res.json({ agent: updated });
 });
 
-apiRouter.post('/agents/:id/execute', async (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const { id } = req.params;
-  const { inputPrompt } = req.body;
+apiRouter.post('/agents/:id/execute', aiExecutionLimiter, async (req: Request, res: Response) => {
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  if (!canExecuteWrite(user.role)) {
+    return res.status(403).json({ error: 'Read-only role cannot execute AI agents.' });
+  }
 
-  if (!inputPrompt || typeof inputPrompt !== 'string') {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid agent ID format.' });
+  }
+  const inputPrompt = sanitizeString(req.body?.inputPrompt, 4000, true);
+
+  if (!inputPrompt) {
     return res.status(400).json({ error: 'inputPrompt is required.' });
   }
 
@@ -759,15 +1195,17 @@ apiRouter.post('/agents/:id/execute', async (req: Request, res: Response) => {
 });
 
 apiRouter.get('/agents/executions', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
-  const agentId = req.query.agentId as string | undefined;
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
+  const agentId = typeof req.query.agentId === 'string' && isValidId(req.query.agentId) ? req.query.agentId : undefined;
   const executions = db.getExecutions(user.role, user.tenantId, agentId);
   res.json({ executions });
 });
 
 // 6. Telegram Owner Admin Bot
 apiRouter.get('/telegram/config', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Access restricted strictly to JEKTIER AI Owner Super Admin.' });
   }
@@ -776,12 +1214,29 @@ apiRouter.get('/telegram/config', (req: Request, res: Response) => {
 });
 
 apiRouter.patch('/telegram/config', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Owner authority required.' });
   }
 
-  const { isEnabled, botUsername, ownerChatIdAllowlist, webhookUrl } = req.body;
+  const isEnabled = typeof req.body?.isEnabled === 'boolean' ? req.body.isEnabled : undefined;
+  const botUsername = req.body?.botUsername !== undefined ? sanitizeString(req.body.botUsername, 64) : undefined;
+  const webhookUrl = req.body?.webhookUrl !== undefined ? sanitizeString(req.body.webhookUrl, 300) : undefined;
+  if (webhookUrl !== undefined && !isSafeContactOrUrl(webhookUrl)) {
+    return res.status(400).json({ error: 'Invalid webhook URL.' });
+  }
+  const ownerChatIdAllowlist = Array.isArray(req.body?.ownerChatIdAllowlist)
+    ? req.body.ownerChatIdAllowlist
+        .map((id: unknown) => sanitizeString(id, 30))
+        .filter((id: string) => /^[0-9]{5,20}$/.test(id))
+        .slice(0, 20)
+    : undefined;
+
+  if (ownerChatIdAllowlist !== undefined && ownerChatIdAllowlist.length === 0) {
+    return res.status(400).json({ error: 'At least one valid numeric Owner Telegram Chat ID is required.' });
+  }
+
   const updated = db.updateTelegramConfig({
     ...(isEnabled !== undefined && { isEnabled }),
     ...(botUsername && { botUsername }),
@@ -807,15 +1262,17 @@ apiRouter.patch('/telegram/config', (req: Request, res: Response) => {
 
 // Test Command Simulation for Telegram Bot Console
 apiRouter.post('/telegram/test-command', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Owner authority required.' });
   }
 
-  const { command, senderChatId } = req.body;
+  const command = sanitizeString(req.body?.command, 200);
+  const senderChatId = sanitizeString(String(req.body?.senderChatId ?? ''), 30);
   const config = db.getTelegramConfig();
 
-  const isAuthorized = config.ownerChatIdAllowlist.includes(String(senderChatId).trim());
+  const isAuthorized = config.ownerChatIdAllowlist.includes(senderChatId);
   if (!isAuthorized) {
     db.addAuditLog({
       actor: `Telegram ID ${senderChatId}`,
@@ -836,7 +1293,7 @@ apiRouter.post('/telegram/test-command', (req: Request, res: Response) => {
     });
   }
 
-  const cleanCmd = (command || '').trim().toLowerCase();
+  const cleanCmd = command.toLowerCase();
   let botReply = '';
 
   if (cleanCmd === '/start' || cleanCmd === '/help') {
@@ -901,10 +1358,9 @@ Available Commands:
   } else if (cleanCmd.startsWith('/approve')) {
     const parts = cleanCmd.split(' ');
     const id = parts[1];
-    if (!id) {
-      botReply = `❌ Please specify an approval ID. Example: \`/approve prop-001\``;
+    if (!id || !isValidId(id)) {
+      botReply = `❌ Please specify a valid approval ID. Example: \`/approve prop-001\``;
     } else {
-      // Check if it's an HR proposal
       const hrProp = db.getProposals('owner_superadmin', 'tenant-root').find(p => p.id === id);
       if (hrProp) {
         db.resolveProposal(id, 'approved');
@@ -921,8 +1377,8 @@ Available Commands:
   } else if (cleanCmd.startsWith('/reject')) {
     const parts = cleanCmd.split(' ');
     const id = parts[1];
-    if (!id) {
-      botReply = `❌ Please specify an approval ID. Example: \`/reject prop-001\``;
+    if (!id || !isValidId(id)) {
+      botReply = `❌ Please specify a valid approval ID. Example: \`/reject prop-001\``;
     } else {
       const hrProp = db.getProposals('owner_superadmin', 'tenant-root').find(p => p.id === id);
       if (hrProp) {
@@ -949,15 +1405,22 @@ Available Commands:
 });
 
 apiRouter.post('/telegram/approval/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Owner authority required.' });
   }
 
   const { id } = req.params;
-  const { action } = req.body;
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid approval ID format.' });
+  }
+  const action = req.body?.action;
+  if (action !== 'approved' && action !== 'rejected') {
+    return res.status(400).json({ error: 'Action must be "approved" or "rejected".' });
+  }
 
-  const ok = db.resolveApproval(id, action === 'approved' ? 'approved' : 'rejected');
+  const ok = db.resolveApproval(id, action);
   if (!ok) return res.status(404).json({ error: 'Approval request not found.' });
 
   db.addAuditLog({
@@ -977,18 +1440,37 @@ apiRouter.post('/telegram/approval/:id', (req: Request, res: Response) => {
 
 // 7. Integrations
 apiRouter.get('/integrations', (req: Request, res: Response) => {
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const integrations = db.getIntegrations();
   res.json({ integrations });
 });
 
 apiRouter.patch('/integrations/:id', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   if (user.role !== 'owner_superadmin') {
     return res.status(403).json({ error: 'Only Platform Owner can modify system integrations.' });
   }
 
   const { id } = req.params;
-  const updated = db.updateIntegration(id, req.body);
+  if (!isValidId(id)) {
+    return res.status(400).json({ error: 'Invalid integration ID format.' });
+  }
+
+  const rawPatch = pickAllowed<Integration>(req.body, ['status', 'credentialsSet', 'description']);
+  const safePatch: Partial<Integration> = {};
+  if (rawPatch.status !== undefined && isEnumValue(rawPatch.status, ALLOWED_INTEGRATION_STATUSES)) {
+    safePatch.status = rawPatch.status;
+  }
+  if (typeof rawPatch.credentialsSet === 'boolean') {
+    safePatch.credentialsSet = rawPatch.credentialsSet;
+  }
+  if (rawPatch.description !== undefined) {
+    safePatch.description = sanitizeString(rawPatch.description, 500, true);
+  }
+
+  const updated = db.updateIntegration(id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Integration not found.' });
 
   res.json({ integration: updated });
@@ -996,14 +1478,16 @@ apiRouter.patch('/integrations/:id', (req: Request, res: Response) => {
 
 // 8. Audit Logs
 apiRouter.get('/audit-logs', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const logs = db.getAuditLogs(user.role, user.tenantId);
   res.json({ logs });
 });
 
 // 9. System Overview & Stats
 apiRouter.get('/system/stats', (req: Request, res: Response) => {
-  const user = getSessionUser(req);
+  const user = requireAuthenticated(req, res);
+  if (!user) return;
   const data = db.getData();
 
   const accessibleTenants = db.getTenants(user.role, user.tenantId);
@@ -1024,9 +1508,10 @@ apiRouter.get('/system/stats', (req: Request, res: Response) => {
       freeTierEnforcement: data.systemSettings.freeTierStrictEnforcement,
       freeMonthlyTokensUsed: data.systemSettings.freeMonthlyTokensUsed,
       freeMonthlyTokensLimit: data.systemSettings.freeMonthlyTokensLimit,
-      pendingApprovalsCount: data.telegramBot.pendingApprovals.filter(p => p.status === 'pending').length,
-      telegramBotStatus: data.telegramBot.status,
-      // Workforce stats
+      pendingApprovalsCount: user.role === 'owner_superadmin'
+        ? data.telegramBot.pendingApprovals.filter(p => p.status === 'pending').length
+        : 0,
+      telegramBotStatus: user.role === 'owner_superadmin' ? data.telegramBot.status : 'restricted',
       totalInternalDepartments: accessibleDepts.filter(d => d.isInternal).length,
       totalInternalWorkforce: accessibleAgents.filter(a => a.isInternalWorkforce).length,
       totalTenantWorkforce: accessibleAgents.filter(a => !a.isInternalWorkforce).length,

@@ -10,26 +10,77 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // User profile access
-    match /users/{userId} {
-      allow read: if isAuthenticated();
-      allow write: if isOwner(userId);
+    function hasValidRole(role) {
+      return role in ['owner_superadmin', 'company_admin', 'manager', 'employee', 'support_agent', 'readonly'];
     }
 
-    // Tenant scoped operational data
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'tenantId']) &&
+             data.uid == userId &&
+             data.email is string && data.email.size() > 3 && data.email.size() <= 254 &&
+             hasValidRole(data.role) &&
+             data.tenantId is string && data.tenantId.size() > 0 && data.tenantId.size() <= 80 &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100));
+    }
+
+    function isValidTask(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'title', 'status']) &&
+             data.tenantId == tenantId &&
+             data.title is string && data.title.size() > 0 && data.title.size() <= 200 &&
+             data.status in ['pending', 'in_progress', 'completed', 'blocked'] &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 2000)) &&
+             (!('priority' in data) || data.priority in ['low', 'medium', 'high', 'critical']);
+    }
+
+    function isValidFleetAsset(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'name', 'lat', 'lng', 'status']) &&
+             data.tenantId == tenantId &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.lat is number && data.lat >= -90 && data.lat <= 90 &&
+             data.lng is number && data.lng >= -180 && data.lng <= 180 &&
+             data.status in ['active', 'en_route', 'idle', 'maintenance'] &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 100)) &&
+             (!('locationName' in data) || (data.locationName is string && data.locationName.size() <= 150)) &&
+             (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 500));
+    }
+
+    function belongsToTenant(tenantId) {
+      return isAuthenticated() &&
+             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+             (
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'owner_superadmin' ||
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.tenantId == tenantId
+             );
+    }
+
+    // Strict owner-only access for user profiles; immutable role escalation guard on update
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       request.resource.data.role != 'owner_superadmin';
+      allow update: if isOwner(userId) &&
+                       isValidUserProfile(request.resource.data, userId) &&
+                       request.resource.data.role == resource.data.role &&
+                       request.resource.data.tenantId == resource.data.tenantId;
+      allow delete: if false;
+    }
+
+    // Tenant-scoped operational data enforcing tenant membership + schema validation
     match /tenants/{tenantId} {
-      allow read: if isAuthenticated();
+      allow read: if belongsToTenant(tenantId);
+      allow write: if false;
 
       match /tasks/{taskId} {
-        allow read, write: if isAuthenticated();
+        allow read: if belongsToTenant(tenantId);
+        allow create, update: if belongsToTenant(tenantId) && isValidTask(request.resource.data, tenantId);
+        allow delete: if belongsToTenant(tenantId);
       }
 
       match /fleet/{assetId} {
-        allow read, write: if isAuthenticated();
-      }
-
-      match /{allChildren=**} {
-        allow read, write: if isAuthenticated();
+        allow read: if belongsToTenant(tenantId);
+        allow create, update: if belongsToTenant(tenantId) && isValidFleetAsset(request.resource.data, tenantId);
+        allow delete: if belongsToTenant(tenantId);
       }
     }
 

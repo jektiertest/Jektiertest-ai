@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useLanguage } from '../i18n/LanguageContext.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { CommunicationChannel } from '../types/index.ts';
-import { X, Share2, AlertCircle } from 'lucide-react';
+import { X, Share2 } from 'lucide-react';
 
 interface CreateChannelModalProps {
   isOpen: boolean;
@@ -25,6 +25,16 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
   const [isApiIntegrated, setIsApiIntegrated] = useState(false);
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmitting) onClose();
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [isOpen, isSubmitting, onClose]);
 
   if (!isOpen) return null;
 
@@ -33,6 +43,7 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
     if (!channelName.trim() || !contactValue.trim()) return;
 
     setIsSubmitting(true);
+    setErrorMsg(null);
     try {
       await onSubmit({
         tenantId: currentTenantId,
@@ -48,37 +59,56 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
       });
       onClose();
     } catch (err: any) {
-      alert(`Failed to add channel: ${err?.message || err}`);
+      setErrorMsg(`Failed to add channel: ${err?.message || err}`);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg bg-white dark:bg-[#111C32] rounded-2xl border border-slate-200 dark:border-white/10 shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+    <div
+      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-channel-modal-title"
+      onClick={() => !isSubmitting && onClose()}
+    >
+      <div
+        className="w-full max-w-lg bg-white dark:bg-[#111C32] rounded-2xl border border-slate-200 dark:border-white/10 shadow-2xl overflow-hidden"
+        onClick={e => e.stopPropagation()}
+      >
         <div className="p-5 border-b border-slate-100 dark:border-white/5 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Share2 className="w-4 h-4 text-[#648BFF]" />
-            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+            <h2 id="create-channel-modal-title" className="text-sm font-bold text-slate-900 dark:text-white">
               {t.addChannel}
             </h2>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white rounded"
+            disabled={isSubmitting}
+            aria-label="Close modal"
+            className="p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white rounded cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
-          <div className="grid grid-cols-2 gap-3">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
+          {errorMsg && (
+            <div role="alert" className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-500">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="channel-type" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Channel Type *
               </label>
               <select
+                id="channel-type"
                 value={channelType}
                 onChange={e => setChannelType(e.target.value as any)}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#090D18] text-slate-900 dark:text-white focus:outline-none focus:border-[#648BFF]"
@@ -96,10 +126,11 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
               </select>
             </div>
             <div>
-              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              <label htmlFor="channel-display-label" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                 Display Label
               </label>
               <input
+                id="channel-display-label"
                 type="text"
                 placeholder="e.g. VIP Roadside Support"
                 value={displayLabel}
@@ -110,10 +141,11 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="channel-name" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
               Internal Channel Name *
             </label>
             <input
+              id="channel-name"
               type="text"
               required
               placeholder="e.g. Cairo Airport 24/7 Dispatch"
@@ -124,10 +156,11 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="channel-contact" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
               Contact URL or Phone Number *
             </label>
             <input
+              id="channel-contact"
               type="text"
               required
               placeholder="e.g. +201000987654 or https://t.me/AeroFleetBot"
@@ -142,7 +175,7 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
             <span className="font-semibold text-slate-900 dark:text-white block">
               Architectural Classification
             </span>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="radio"
@@ -170,10 +203,11 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
           </div>
 
           <div>
-            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+            <label htmlFor="channel-notes" className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
               Configuration Notes
             </label>
             <textarea
+              id="channel-notes"
               rows={2}
               placeholder="e.g. Verified with Meta Business Manager WhatsApp number..."
               value={notes}
@@ -186,14 +220,14 @@ export const CreateChannelModal: React.FC<CreateChannelModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-[#A8B4C8] hover:bg-slate-100 dark:hover:bg-white/5 rounded-lg transition-colors"
+              className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-[#A8B4C8] hover:bg-slate-100 dark:hover:bg-white/5 rounded-lg transition-colors cursor-pointer"
             >
               {t.cancel}
             </button>
             <button
               type="submit"
               disabled={isSubmitting}
-              className="px-4 py-2 text-xs font-semibold text-white bg-[#648BFF] hover:bg-[#5277eb] rounded-lg transition-colors disabled:opacity-50"
+              className="px-4 py-2 text-xs font-semibold text-white bg-[#648BFF] hover:bg-[#5277eb] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
             >
               {isSubmitting ? t.loading : 'Save Channel'}
             </button>

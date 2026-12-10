@@ -85,7 +85,7 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               className="text-[#648BFF] hover:underline flex items-center gap-0.5"
             >
               <span>Manage</span>
-              <ArrowUpRight className="w-3 h-3" />
+              <ArrowUpRight className="w-3 h-3 rtl:-scale-x-100" />
             </button>
           </div>
         </div>
@@ -106,10 +106,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <span>Total Executions: {executions.length}</span>
             <button
               onClick={() => onNavigate('agents')}
-              className="text-[#648BFF] hover:underline flex items-center gap-0.5"
+              className="text-[#648BFF] hover:underline flex items-center gap-0.5 cursor-pointer"
             >
               <span>Inspect</span>
-              <ArrowUpRight className="w-3 h-3" />
+              <ArrowUpRight className="w-3 h-3 rtl:-scale-x-100" />
             </button>
           </div>
         </div>
@@ -130,10 +130,10 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
             <span>WhatsApp / TG / Tel</span>
             <button
               onClick={() => onNavigate('communication')}
-              className="text-[#648BFF] hover:underline flex items-center gap-0.5"
+              className="text-[#648BFF] hover:underline flex items-center gap-0.5 cursor-pointer"
             >
               <span>Hub</span>
-              <ArrowUpRight className="w-3 h-3" />
+              <ArrowUpRight className="w-3 h-3 rtl:-scale-x-100" />
             </button>
           </div>
         </div>
@@ -245,30 +245,30 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
                   <Bot className="w-4 h-4 text-[#20C9C3]" />
                   <span>Open AI Workforce OS & Delegation Planner</span>
                 </div>
-                <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 rtl:-scale-x-100" />
               </button>
 
               <button
                 onClick={() => onNavigate('communication')}
-                className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-[#648BFF] text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors text-left rtl:text-right"
+                className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-[#648BFF] text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors text-start cursor-pointer"
               >
                 <div className="flex items-center gap-2">
                   <Share2 className="w-4 h-4 text-purple-400" />
                   <span>Configure WhatsApp / Telegram Link</span>
                 </div>
-                <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 rtl:-scale-x-100" />
               </button>
 
               {isOwnerSuperAdmin && (
                 <button
                   onClick={() => onNavigate('telegram')}
-                  className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-[#648BFF] text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors text-left rtl:text-right"
+                  className="w-full flex items-center justify-between p-2.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-[#648BFF] text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors text-start cursor-pointer"
                 >
                   <div className="flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-[#648BFF]" />
                     <span>Open Owner Telegram Admin Bot</span>
                   </div>
-                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-400" />
+                  <ArrowUpRight className="w-3.5 h-3.5 text-slate-400 rtl:-scale-x-100" />
                 </button>
               )}
             </div>
@@ -345,35 +345,43 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-              {executions.slice(0, 5).map(exec => (
-                <tr key={exec.id} className="hover:bg-slate-50/50 dark:hover:bg-white/2 transition-colors">
-                  <td className="py-3 pr-4 rtl:pr-0 rtl:pl-4 font-medium text-slate-900 dark:text-[#F4F7FC] whitespace-nowrap">
-                    {exec.agentName}
-                  </td>
-                  <td className="py-3 px-4 text-slate-600 dark:text-[#A8B4C8] max-w-md truncate">
-                    {exec.inputPrompt}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium ${
-                        exec.status === 'success'
-                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                          : exec.status === 'escalated'
-                          ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-                          : 'bg-red-500/10 text-red-600 dark:text-red-400'
-                      }`}
-                    >
-                      {exec.status.toUpperCase()}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 font-mono text-right rtl:text-left text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {exec.latencyMs}ms
-                  </td>
-                  <td className="py-3 pl-4 rtl:pl-0 rtl:pr-4 font-mono text-right rtl:text-left text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {exec.tokensUsed}
+              {executions.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-slate-500 dark:text-[#A8B4C8]">
+                    No recent execution telemetry recorded for this partition yet.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                executions.slice(0, 5).map(exec => (
+                  <tr key={exec.id} className="hover:bg-slate-50/50 dark:hover:bg-white/2 transition-colors">
+                    <td className="py-3 pe-4 font-medium text-slate-900 dark:text-[#F4F7FC] whitespace-nowrap">
+                      {exec.agentName}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-[#A8B4C8] max-w-md truncate">
+                      {exec.inputPrompt}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium ${
+                          exec.status === 'success'
+                            ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                            : exec.status === 'escalated'
+                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                            : 'bg-red-500/10 text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {exec.status.toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 font-mono text-end text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {exec.latencyMs}ms
+                    </td>
+                    <td className="py-3 ps-4 font-mono text-end text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {exec.tokensUsed}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

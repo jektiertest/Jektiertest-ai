@@ -94,23 +94,36 @@ export const TenantsTab: React.FC<TenantsTabProps> = ({
         <div className="space-y-3">
           {/* Search bar */}
           <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3 rtl:left-auto rtl:right-3 pointer-events-none" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-3 pointer-events-none" />
             <input
               type="text"
+              aria-label="Search companies and tenants"
               placeholder={t.search}
               value={search}
               onChange={e => setSearch(e.target.value)}
-              className="w-full pl-9 pr-3 rtl:pl-3 rtl:pr-9 py-2 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#111C32] text-slate-900 dark:text-[#F4F7FC] focus:outline-none focus:border-[#648BFF]"
+              className="w-full ps-9 pe-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#111C32] text-slate-900 dark:text-[#F4F7FC] focus:outline-none focus:border-[#648BFF]"
             />
           </div>
 
           <div className="space-y-2">
-            {filteredTenants.map(tenant => {
+            {filteredTenants.length === 0 ? (
+              <div className="p-6 text-center rounded-xl border border-dashed border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-[#A8B4C8]">
+                No matching companies found.
+              </div>
+            ) : filteredTenants.map(tenant => {
               const isSelected = tenant.id === selectedTenant?.id;
               return (
                 <div
                   key={tenant.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => setSelectedTenantId(tenant.id)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSelectedTenantId(tenant.id);
+                    }
+                  }}
                   className={`p-4 rounded-xl border cursor-pointer transition-all ${
                     isSelected
                       ? 'border-[#648BFF] bg-blue-50/30 dark:bg-[#18243B] shadow-sm'

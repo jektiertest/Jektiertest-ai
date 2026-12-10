@@ -106,6 +106,7 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
   const [delegatingTaskId, setDelegatingTaskId] = useState<string | null>(null);
   const [delegationInstructions, setDelegationInstructions] = useState('');
   const [isExecutingDelegation, setIsExecutingDelegation] = useState(false);
+  const [workforceError, setWorkforceError] = useState<string | null>(null);
 
   // Active target tenant filter
   const targetTenantId = environment === 'internal_hq' ? 'tenant-root' : selectedTenantId;
@@ -140,12 +141,13 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
   const handlePlanGM = async () => {
     if (!founderDirectiveInput.trim()) return;
     setIsPlanningGM(true);
+    setWorkforceError(null);
     try {
       const res = await onPlanGMDirective(founderDirectiveInput.trim(), targetTenantId);
       setLatestGMPlan(res.plan);
       setFounderDirectiveInput('');
     } catch (e: any) {
-      alert(`General Manager planning failed: ${e?.message || e}`);
+      setWorkforceError(`General Manager planning failed: ${e?.message || e}`);
     } finally {
       setIsPlanningGM(false);
     }
@@ -153,6 +155,7 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
 
   const handleExecuteDelegation = async (taskId: string, targetAgentId?: string) => {
     setIsExecutingDelegation(true);
+    setWorkforceError(null);
     try {
       await onDelegateTask(taskId, {
         targetAgentId,
@@ -161,7 +164,7 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
       setDelegatingTaskId(null);
       setDelegationInstructions('');
     } catch (e: any) {
-      alert(`Delegation execution failed: ${e?.message || e}`);
+      setWorkforceError(`Delegation execution failed: ${e?.message || e}`);
     } finally {
       setIsExecutingDelegation(false);
     }
@@ -170,11 +173,12 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
   const handleExecuteSandbox = async () => {
     if (!selectedAgent || !sandboxPrompt.trim()) return;
     setIsExecutingSandbox(true);
+    setWorkforceError(null);
     try {
       await onExecuteAgent(selectedAgent.id, sandboxPrompt.trim());
       setSandboxPrompt('');
     } catch (e: any) {
-      alert(`Execution failed: ${e?.message || e}`);
+      setWorkforceError(`Execution failed: ${e?.message || e}`);
     } finally {
       setIsExecutingSandbox(false);
     }
@@ -182,6 +186,21 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
+      {workforceError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-500 text-xs flex items-center justify-between gap-2"
+        >
+          <span>{workforceError}</span>
+          <button
+            type="button"
+            onClick={() => setWorkforceError(null)}
+            className="text-xs font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Top Section: Title & Master Environment Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
@@ -414,7 +433,15 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
                 return (
                   <div
                     key={dept.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setSelectedDepartmentId(dept.id)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedDepartmentId(dept.id);
+                      }
+                    }}
                     className={`p-5 rounded-xl border cursor-pointer transition-all flex flex-col justify-between space-y-4 ${
                       isSelected
                         ? 'border-[#648BFF] bg-blue-50/20 dark:bg-[#18243B] shadow-md'
@@ -476,10 +503,10 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
                           setSelectedDepartmentId(dept.id);
                           setViewMode('directory');
                         }}
-                        className="text-[#648BFF] hover:underline flex items-center gap-0.5 font-medium"
+                        className="text-[#648BFF] hover:underline flex items-center gap-0.5 font-medium cursor-pointer"
                       >
                         <span>View Team</span>
-                        <ChevronRight className="w-3 h-3" />
+                        <ChevronRight className="w-3 h-3 rtl:rotate-180" />
                       </button>
                     </div>
                   </div>
@@ -588,7 +615,7 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
                     <span className="font-semibold text-slate-900 dark:text-white">
                       {selectedAgent.reportsToName || 'JEKTIER Founder (Owner Super Admin)'}
                     </span>
-                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0 rtl:rotate-180" />
                     <span className="font-mono text-[#648BFF] font-semibold">
                       {selectedAgent.name}
                     </span>
@@ -786,7 +813,7 @@ export const WorkforceTab: React.FC<WorkforceTabProps> = ({
                           {node}
                         </span>
                         {i < task.delegationChain.length - 1 && (
-                          <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                          <ArrowRight className="w-3 h-3 text-slate-400 shrink-0 rtl:rotate-180" />
                         )}
                       </React.Fragment>
                     ))}

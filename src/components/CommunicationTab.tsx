@@ -52,6 +52,29 @@ export const CommunicationTab: React.FC<CommunicationTabProps> = ({
     }
   };
 
+  const getSafeExternalHref = (value: string): string | null => {
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith('javascript:') ||
+      lower.startsWith('data:') ||
+      lower.startsWith('vbscript:') ||
+      lower.startsWith('file:')
+    ) {
+      return null;
+    }
+    if (trimmed.startsWith('+') || /^[0-9\s()-]{6,20}$/.test(trimmed)) {
+      return `tel:${trimmed.replace(/\s+/g, '')}`;
+    }
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      return `mailto:${trimmed}`;
+    }
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return trimmed;
+    }
+    return `https://${trimmed}`;
+  };
+
   const filteredChannels = channels.filter(c => {
     if (activeFilter === 'all') return true;
     if (activeFilter === 'api') return c.isApiIntegrated;
@@ -181,15 +204,21 @@ export const CommunicationTab: React.FC<CommunicationTabProps> = ({
                       {channel.contactValue}
                     </span>
                   </div>
-                  <a
-                    href={channel.contactValue.startsWith('http') || channel.contactValue.startsWith('+') ? (channel.contactValue.startsWith('+') ? `tel:${channel.contactValue}` : channel.contactValue) : `https://${channel.contactValue}`}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="text-[#648BFF] hover:text-[#5277eb] shrink-0 p-1"
-                    title="Open contact target"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  {(() => {
+                    const safeHref = getSafeExternalHref(channel.contactValue);
+                    return safeHref ? (
+                      <a
+                        href={safeHref}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        aria-label={`Open ${channel.channelName} contact target`}
+                        className="text-[#648BFF] hover:text-[#5277eb] shrink-0 p-1"
+                        title="Open contact target"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 rtl:-scale-x-100" />
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
 
                 {/* Notes or Provider */}
@@ -246,6 +275,11 @@ export const CommunicationTab: React.FC<CommunicationTabProps> = ({
             </div>
           );
         })}
+        {filteredChannels.length === 0 && (
+          <div className="col-span-full p-8 text-center rounded-xl border border-dashed border-slate-200 dark:border-white/10 text-xs text-slate-500 dark:text-[#A8B4C8]">
+            No communication channels match the selected filter.
+          </div>
+        )}
       </div>
     </div>
   );

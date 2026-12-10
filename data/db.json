@@ -1122,6 +1122,32 @@
   ],
   "auditLogs": [
     {
+      "actor": "auditor@external.eu",
+      "actorEmail": "auditor@external.eu",
+      "actorRole": "unauthorized",
+      "tenantId": "tenant-aerofleet",
+      "tenantName": "Security Sentinel",
+      "action": "SESSION_HEADER_MISMATCH_BLOCKED",
+      "category": "security",
+      "severity": "critical",
+      "details": "Blocked session with mismatched role/tenant claims for auditor@external.eu.",
+      "id": "audit-1796920229721",
+      "timestamp": "2026-12-10T16:30:29.721Z"
+    },
+    {
+      "actor": "auditor@external.eu",
+      "actorEmail": "auditor@external.eu",
+      "actorRole": "unauthorized",
+      "tenantId": "tenant-aerofleet",
+      "tenantName": "Security Sentinel",
+      "action": "SESSION_HEADER_MISMATCH_BLOCKED",
+      "category": "security",
+      "severity": "critical",
+      "details": "Blocked session with mismatched role/tenant claims for auditor@external.eu.",
+      "id": "audit-1796920229636",
+      "timestamp": "2026-12-10T16:30:29.636Z"
+    },
+    {
       "actor": "Dr. Amira Rasheed",
       "actorEmail": "gm@jektier.ai",
       "actorRole": "general_manager",

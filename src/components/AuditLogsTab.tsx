@@ -34,13 +34,15 @@ export const AuditLogsTab: React.FC<AuditLogsTabProps> = ({ logs }) => {
   });
 
   const handleExport = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(filteredLogs, null, 2));
+    const blob = new Blob([JSON.stringify(filteredLogs, null, 2)], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
+    downloadAnchor.setAttribute('href', objectUrl);
     downloadAnchor.setAttribute('download', `jektier-audit-logs-${Date.now()}.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
   return (
@@ -68,13 +70,14 @@ export const AuditLogsTab: React.FC<AuditLogsTabProps> = ({ logs }) => {
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3 rtl:left-auto rtl:right-3 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-3 pointer-events-none" />
           <input
             type="text"
+            aria-label="Search audit logs"
             placeholder={t.search}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            className="w-full pl-9 pr-3 rtl:pl-3 rtl:pr-9 py-2 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#111C32] text-slate-900 dark:text-[#F4F7FC] focus:outline-none focus:border-[#648BFF]"
+            className="w-full ps-9 pe-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#111C32] text-slate-900 dark:text-[#F4F7FC] focus:outline-none focus:border-[#648BFF]"
           />
         </div>
 
@@ -110,39 +113,47 @@ export const AuditLogsTab: React.FC<AuditLogsTabProps> = ({ logs }) => {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-              {filteredLogs.map(log => (
-                <tr key={log.id} className="hover:bg-slate-50/50 dark:hover:bg-white/2 transition-colors">
-                  <td className="py-3 pr-4 rtl:pr-0 rtl:pl-4 font-mono text-slate-500 whitespace-nowrap">
-                    {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                  </td>
-                  <td className="py-3 px-4 font-mono font-medium text-slate-900 dark:text-[#F4F7FC] whitespace-nowrap">
-                    {log.action}
-                  </td>
-                  <td className="py-3 px-4 text-slate-600 dark:text-[#A8B4C8] whitespace-nowrap">
-                    <span className="font-medium text-slate-900 dark:text-white">{log.actor}</span>
-                    <span className="text-[10px] text-slate-400 block font-mono">{log.actorRole}</span>
-                  </td>
-                  <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {log.tenantName}
-                  </td>
-                  <td className="py-3 px-4 whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase ${
-                        log.severity === 'critical'
-                          ? 'bg-red-500/10 text-red-500'
-                          : log.severity === 'warning'
-                          ? 'bg-amber-500/10 text-amber-500'
-                          : 'bg-blue-500/10 text-[#648BFF]'
-                      }`}
-                    >
-                      {log.severity}
-                    </span>
-                  </td>
-                  <td className="py-3 pl-4 rtl:pl-0 rtl:pr-4 text-slate-600 dark:text-[#A8B4C8] max-w-sm">
-                    {log.details}
+              {filteredLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-slate-500 dark:text-[#A8B4C8]">
+                    No audit log entries match the current filter.
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filteredLogs.map(log => (
+                  <tr key={log.id} className="hover:bg-slate-50/50 dark:hover:bg-white/2 transition-colors">
+                    <td className="py-3 pe-4 font-mono text-slate-500 whitespace-nowrap">
+                      {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </td>
+                    <td className="py-3 px-4 font-mono font-medium text-slate-900 dark:text-[#F4F7FC] whitespace-nowrap">
+                      {log.action}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-[#A8B4C8] whitespace-nowrap">
+                      <span className="font-medium text-slate-900 dark:text-white">{log.actor}</span>
+                      <span className="text-[10px] text-slate-400 block font-mono">{log.actorRole}</span>
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      {log.tenantName}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase ${
+                          log.severity === 'critical'
+                            ? 'bg-red-500/10 text-red-500'
+                            : log.severity === 'warning'
+                            ? 'bg-amber-500/10 text-amber-500'
+                            : 'bg-blue-500/10 text-[#648BFF]'
+                        }`}
+                      >
+                        {log.severity}
+                      </span>
+                    </td>
+                    <td className="py-3 ps-4 text-slate-600 dark:text-[#A8B4C8] max-w-sm">
+                      {log.details}
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>

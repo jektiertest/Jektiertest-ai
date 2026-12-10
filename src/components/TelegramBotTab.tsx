@@ -49,6 +49,7 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({
   ]);
   const [isExecuting, setIsExecuting] = useState(false);
   const [newChatIdInput, setNewChatIdInput] = useState('');
+  const [botError, setBotError] = useState<string | null>(null);
 
   if (!isOwnerSuperAdmin) {
     return (
@@ -83,8 +84,9 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({
         },
       ]);
       setCommandInput('');
+      setBotError(null);
     } catch (e: any) {
-      alert(`Command failed: ${e?.message || e}`);
+      setBotError(`Command failed: ${e?.message || e}`);
     } finally {
       setIsExecuting(false);
     }
@@ -95,22 +97,43 @@ export const TelegramBotTab: React.FC<TelegramBotTabProps> = ({
     const clean = newChatIdInput.trim();
     if (config.ownerChatIdAllowlist.includes(clean)) return;
 
-    const updated = [...config.ownerChatIdAllowlist, clean];
-    await onUpdateConfig({ ownerChatIdAllowlist: updated });
-    setNewChatIdInput('');
+    setBotError(null);
+    try {
+      const updated = [...config.ownerChatIdAllowlist, clean];
+      await onUpdateConfig({ ownerChatIdAllowlist: updated });
+      setNewChatIdInput('');
+    } catch (e: any) {
+      setBotError(`Failed to update allowlist: ${e?.message || e}`);
+    }
   };
 
   const handleRemoveChatId = async (idToRemove: string) => {
     if (config.ownerChatIdAllowlist.length <= 1) {
-      alert('You must keep at least one Owner Telegram Chat ID in the allowlist.');
+      setBotError('You must keep at least one Owner Telegram Chat ID in the allowlist.');
       return;
     }
+    setBotError(null);
     const updated = config.ownerChatIdAllowlist.filter(id => id !== idToRemove);
     await onUpdateConfig({ ownerChatIdAllowlist: updated });
   };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
+      {botError && (
+        <div
+          role="alert"
+          className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-500 text-xs flex items-center justify-between gap-2"
+        >
+          <span>{botError}</span>
+          <button
+            type="button"
+            onClick={() => setBotError(null)}
+            className="text-xs font-semibold underline cursor-pointer shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div>
         <h1 className="text-xl font-bold font-display text-slate-900 dark:text-[#F4F7FC]">
